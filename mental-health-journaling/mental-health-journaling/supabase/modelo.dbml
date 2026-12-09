@@ -1,0 +1,194 @@
+Project mental_health_journaling {
+  database_type: 'PostgreSQL'
+  Note: 'Modelo del repositorio. Las tablas con definición parcial se documentan a partir de las consultas de la app y las migraciones disponibles.'
+}
+
+Table auth.users {
+  id uuid [pk]
+  email text
+  raw_user_meta_data jsonb
+  raw_app_meta_data jsonb
+
+  Note: 'Definición parcial de la tabla administrada por Supabase Auth.'
+}
+
+Table public.profesionales {
+  user_id uuid
+  run text
+  estado text [note: 'Estados usados por la app: pendiente_documentos, en_revision, aprobado y rechazado.']
+  especialidad text
+  descripcion text
+  foto_path text [note: 'Ruta en el bucket fotos-perfil.']
+  fecha_nacimiento date
+  genero text
+  region text
+  comuna text
+  cert_prestador_path text
+  cert_inhabilidad_path text
+  motivo_rechazo text
+  created_at timestamptz
+  updated_at timestamptz
+
+  Note: 'Definición parcial. El código relaciona user_id con auth.users.id. El DDL original no está en el repositorio.'
+}
+
+Table public.diario {
+  user_id uuid
+  fecha date
+  emocion text [not null, note: 'Tipo inferido. La obligatoriedad está confirmada por la migración.']
+  motivo text
+  cosas_buenas text
+  cosas_malas text
+  objetivo_cumplido text
+  areas_mejora text
+  plan_accion text
+  compartir_con_profesional boolean [not null, default: false]
+
+  indexes {
+    (user_id, fecha) [unique, note: 'Inferido del objetivo de conflicto utilizado por el upsert.']
+  }
+
+  Note: 'Definición parcial. El código asocia user_id con auth.users.id. El DDL original no está en el repositorio.'
+}
+
+Table public.articulos {
+  id uuid [note: 'Tipo inferido. El cliente lo trata como una cadena.']
+  titulo text
+  autor text
+  cuerpo text
+  imagen_path text [note: 'Ruta en el bucket articulos.']
+  publicado boolean
+  updated_at timestamptz
+
+  Note: 'Definición parcial inferida de las consultas. El DDL original no está en el repositorio.'
+}
+
+Table public.citas {
+  id uuid [pk, default: `gen_random_uuid()`]
+  paciente_id uuid [not null]
+  profesional_id uuid [not null]
+  estado text [not null, default: 'pendiente']
+  modalidad text [not null]
+  fecha_propuesta timestamptz
+  fecha_confirmada timestamptz
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+  leido_paciente_at timestamptz
+  leido_profesional_at timestamptz
+  motivo_cierre text
+
+  checks {
+    `estado in ('pendiente', 'confirmada', 'rechazada', 'cancelada')` [name: 'estado_cita_valido']
+    `modalidad in ('presencial', 'online')` [name: 'modalidad_valida']
+    `paciente_id <> profesional_id` [name: 'paciente_distinto']
+    `char_length(motivo_cierre) <= 300` [name: 'largo_motivo_cierre']
+  }
+
+  indexes {
+    paciente_id [name: 'citas_paciente']
+    profesional_id [name: 'citas_profesional']
+  }
+
+  Note: 'Índice parcial citas_una_pendiente: UNIQUE (paciente_id, profesional_id) WHERE estado = pendiente.'
+}
+
+Table public.mensajes_cita {
+  id bigint [pk, increment]
+  cita_id uuid [not null]
+  autor_id uuid [default: `auth.uid()`]
+  tipo text [not null, default: 'texto']
+  texto text [not null]
+  created_at timestamptz [not null, default: `now()`]
+
+  checks {
+    `tipo in ('texto', 'sistema')` [name: 'tipo_mensaje_valido']
+    `char_length(btrim(texto)) between 1 and (case when tipo = 'sistema' then 500 else 300 end)` [name: 'largo_mensaje']
+  }
+
+  indexes {
+    (cita_id, created_at) [name: 'mensajes_cita_cita']
+  }
+
+  Note: 'Historial del chat de citas. El flujo actual de agenda no utiliza esta tabla. El id usa GENERATED ALWAYS AS IDENTITY en PostgreSQL.'
+}
+
+Table public.invitaciones_paciente {
+  id uuid [pk, default: `gen_random_uuid()`]
+  profesional_id uuid [not null]
+  token_hash text [not null, unique]
+  codigo_hash text [not null, unique]
+  estado text [not null, default: 'pendiente']
+  paciente_id uuid
+  created_at timestamptz [not null, default: `now()`]
+  expira_at timestamptz [not null, default: `(now() + interval '12 hours')`]
+  aceptada_at timestamptz
+  cancelada_at timestamptz
+  updated_at timestamptz [not null, default: `now()`]
+
+  checks {
+    `estado in ('pendiente', 'aceptada', 'cancelada', 'expirada')` [name: 'estado_invitacion_valido']
+    `estado <> 'aceptada' or aceptada_at is not null` [name: 'invitacion_aceptada_completa']
+    `paciente_id is null or paciente_id <> profesional_id` [name: 'invitacion_profesional_distinto']
+  }
+
+  indexes {
+    (profesional_id, created_at) [name: 'invitaciones_paciente_profesional', note: 'created_at DESC en PostgreSQL.']
+  }
+
+  Note: 'Índice parcial invitaciones_paciente_pendientes sobre expira_at para el estado pendiente.'
+}
+
+Table public.vinculaciones_paciente_profesional {
+  id uuid [pk, default: `gen_random_uuid()`]
+  paciente_id uuid [not null]
+  profesional_id uuid [not null]
+  invitacion_id uuid [not null, unique]
+  estado text [not null, default: 'activa']
+  vinculada_at timestamptz [not null, default: `now()`]
+  finalizada_at timestamptz
+  finalizada_por uuid
+  updated_at timestamptz [not null, default: `now()`]
+
+  checks {
+    `estado in ('activa', 'finalizada')` [name: 'estado_vinculacion_valido']
+    `paciente_id <> profesional_id` [name: 'vinculacion_personas_distintas']
+    `(estado = 'activa' and finalizada_at is null and finalizada_por is null) or (estado = 'finalizada' and finalizada_at is not null and finalizada_por = profesional_id)` [name: 'vinculacion_finalizada_completa']
+  }
+
+  indexes {
+    (paciente_id, vinculada_at) [name: 'vinculaciones_paciente_historial', note: 'vinculada_at DESC en PostgreSQL.']
+  }
+
+  Note: 'Índices parciales para el estado activa: vinculacion_un_profesional_activo_por_paciente UNIQUE (paciente_id) y vinculaciones_profesional_activas (profesional_id, vinculada_at DESC).'
+}
+
+Table public.disponibilidad_profesional {
+  profesional_id uuid [not null]
+  dia_semana smallint [not null]
+  hora_inicio time [not null]
+  hora_fin time [not null]
+  updated_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (profesional_id, dia_semana) [pk]
+  }
+
+  checks {
+    `dia_semana between 1 and 7`
+    `hora_fin > hora_inicio and hora_fin - hora_inicio >= interval '60 minutes'` [name: 'disponibilidad_horario_valido']
+  }
+
+  Note: 'Disponibilidad semanal en la zona horaria America/Santiago.'
+}
+
+Ref: public.citas.paciente_id > auth.users.id [delete: cascade]
+Ref: public.citas.profesional_id > auth.users.id [delete: cascade]
+Ref: public.mensajes_cita.cita_id > public.citas.id [delete: cascade]
+Ref: public.mensajes_cita.autor_id > auth.users.id [delete: set null]
+Ref: public.invitaciones_paciente.profesional_id > auth.users.id [delete: cascade]
+Ref: public.invitaciones_paciente.paciente_id > auth.users.id [delete: set null]
+Ref: public.vinculaciones_paciente_profesional.paciente_id > auth.users.id [delete: cascade]
+Ref: public.vinculaciones_paciente_profesional.profesional_id > auth.users.id [delete: cascade]
+Ref: public.invitaciones_paciente.id - public.vinculaciones_paciente_profesional.invitacion_id [delete: cascade]
+Ref: public.vinculaciones_paciente_profesional.finalizada_por > auth.users.id
+Ref: public.disponibilidad_profesional.profesional_id > auth.users.id [delete: cascade]
